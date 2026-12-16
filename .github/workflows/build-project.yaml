@@ -143,6 +143,7 @@ jobs:
           notarizationPassword: ${{ secrets.MACOS_NOTARIZATION_PASSWORD }}
 
       - name: Build Plugin 🧱
+        timeout-minutes: 12
         uses: $/.github/actions/build-plugin
         with:
           target: macos-universal
@@ -151,6 +152,7 @@ jobs:
           codesignIdent: ${{ steps.codesign.outputs.codesignIdent }}
 
       - name: Package Plugin 📀
+        timeout-minutes: 10
         uses: $/.github/actions/package-plugin
         with:
           target: macos-universal
@@ -221,12 +223,14 @@ jobs:
             ${{ runner.os }}-${{ matrix.os }}-ccache-x86_64-
 
       - name: Build Plugin 🧱
+        timeout-minutes: 40
         uses: $/.github/actions/build-plugin
         with:
           target: x86_64
           config: ${{ needs.check-event.outputs.config }}
 
       - name: Package Plugin 📀
+        timeout-minutes: 10
         uses: $/.github/actions/package-plugin
         with:
           target: x86_64
