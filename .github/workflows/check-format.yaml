@@ -11,6 +11,7 @@ jobs:
           fetch-depth: 0
       - name: clang-format check 🐉
         id: clang-format
+        timeout-minutes: 8
         uses: $/.github/actions/run-clang-format
         with:
           failCondition: error
@@ -24,6 +25,7 @@ jobs:
           fetch-depth: 0
       - name: gersemi Check 🎛️
         id: gersemi
+        timeout-minutes: 8
         uses: $/.github/actions/run-gersemi
         with:
           failCondition: error
