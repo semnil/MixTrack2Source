@@ -1,4 +1,4 @@
-# 使用例 1 — 配信用マスタリミッター
+# 使用例 1 — 配信用マスターリミッター
 
 > For the English version, see [uc1-master-limiter.md](uc1-master-limiter.md).
 
