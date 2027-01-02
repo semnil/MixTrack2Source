@@ -20,6 +20,7 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 #include <plugin-support.h>
 #include <util/threading.h>
 #include <util/bmem.h>
+#include <util/platform.h>
 #include <string.h>
 
 #ifdef ENABLE_FRONTEND_API
@@ -87,6 +88,7 @@ typedef struct {
 	mt2s_record_t *records;
 	uint32_t out_mask; // output mixers used for the last sweep
 	size_t routed_in;  // input track the records were made for
+	uint64_t muted_at; // clock time the source was first seen muted, 0 while it is not (audio thread)
 } mt2s_context_t;
 
 static void mt2s_on_source_mixers(void *param, calldata_t *cd);
@@ -1072,14 +1074,23 @@ static void mt2s_connect_frontend(void)
 	obs_log(LOG_INFO, "frontend events %s", mt2s_frontend_remove ? "connected" : "not available");
 }
 
-static bool mt2s_monitor_only(obs_source_t *source)
+// Whether OBS keeps the source's audio from this time on out of every mix track. Audio thread only.
+static bool mt2s_off_tracks(mt2s_context_t *context, uint64_t timestamp)
 {
+	// OBS mutes the audio stamped after the change. Audio it still buffers from before goes to the tracks.
+	if (!obs_source_muted(context->source))
+		context->muted_at = 0;
+	else if (!context->muted_at)
+		context->muted_at = os_gettime_ns();
+	if (context->muted_at && timestamp >= context->muted_at)
+		return true;
+
 	// OBS 33 has no monitor-only type and logs a warning each time the type is read.
 	return obs_get_version() < MAKE_SEMANTIC_VERSION(33, 0, 0) &&
-	       obs_source_get_monitoring_type(source) == OBS_MONITORING_TYPE_MONITOR_ONLY;
+	       obs_source_get_monitoring_type(context->source) == OBS_MONITORING_TYPE_MONITOR_ONLY;
 }
 
-static bool mt2s_audio_cycle(mt2s_context_t *context, size_t track)
+static bool mt2s_audio_cycle(mt2s_context_t *context, size_t track, uint64_t timestamp)
 {
 	uint32_t reach[MAX_AUDIO_MIXES] = {0};
 	// Silence this block if the instance list is changing; never wait on the audio thread.
@@ -1087,8 +1098,8 @@ static bool mt2s_audio_cycle(mt2s_context_t *context, size_t track)
 		return true;
 	for (struct mt2s_instance *instance = mt2s_instances; instance; instance = instance->next) {
 		mt2s_context_t *peer = instance->context;
-		if (!obs_source_active(peer->source) || obs_source_removed(peer->source) ||
-		    mt2s_monitor_only(peer->source))
+		if (mt2s_off_tracks(peer, timestamp) || !obs_source_active(peer->source) ||
+		    obs_source_removed(peer->source))
 			continue;
 		size_t input = atomic_load(&peer->mix_idx);
 		if (input < MAX_AUDIO_MIXES)
@@ -1099,8 +1110,8 @@ static bool mt2s_audio_cycle(mt2s_context_t *context, size_t track)
 		for (size_t from = 0; from < MAX_AUDIO_MIXES; from++)
 			if (reach[from] & ((uint32_t)1 << via))
 				reach[from] |= reach[via];
-	// Monitor-only audio reaches capture callbacks, but OBS does not send it to any mix track.
-	uint32_t outputs = mt2s_monitor_only(context->source) ? 0 : (uint32_t)atomic_load(&context->own_mixers);
+	// Audio kept out of the mix tracks still reaches the monitor and capture callbacks.
+	uint32_t outputs = mt2s_off_tracks(context, timestamp) ? 0 : (uint32_t)atomic_load(&context->own_mixers);
 	for (size_t out = 0; out < MAX_AUDIO_MIXES; out++)
 		if ((outputs & ((uint32_t)1 << out)) && (reach[out] & ((uint32_t)1 << track)))
 			return true;
@@ -1118,7 +1129,7 @@ static void mt2s_callback(void *param, size_t mix_idx, struct audio_data *data)
 	struct obs_audio_info oai;
 	if (obs_get_audio_info(&oai)) {
 		// Keep the input timeline moving while suppressing feedback through other instances.
-		if (mt2s_audio_cycle(context, mix_idx)) {
+		if (mt2s_audio_cycle(context, mix_idx, data->timestamp)) {
 			float silence[MAX_AUDIO_CHANNELS][AUDIO_OUTPUT_FRAMES] = {{0}};
 			struct obs_source_audio quiet = {.speakers = oai.speakers,
 							 .format = AUDIO_FORMAT_FLOAT_PLANAR,

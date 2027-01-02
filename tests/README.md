@@ -27,14 +27,19 @@ callbacks keep delivering timestamped silence instead of waiting. The enumeratio
 case changes the input track while OBS holds its source-list lock.
 Monitor-only cases check source capture callbacks and final track output, including
 switches back to monitoring with output, three-instance routes, and branched routes.
+OBS 33 has no monitor-only type, so there these cases mute the monitored source instead.
 An unavailable monitor device prevents speaker playback; physical monitoring is not tested.
-A run fails if OBS logs a deprecated call.
+`mute-live` mutes one instance of a feedback loop and unmutes it: the other instance passes
+audio only while the loop is broken. `mute-edge` mutes it while OBS still buffers a pulse from
+before the change, and that pulse must not repeat. A run fails if OBS logs a deprecated call.
 Cases that change routing, visibility, muting, monitoring, the transition, or the registry
 lock between pulses feed silent input blocks until every captured track has mixed the audio
 up to 100 ms before the scheduled change. After the change, silent blocks continue until the
 input timestamps reach the time of the change, so the next pulse follows the change by at least
-50 ms. In `hybrid-edge`, the change coincides with that block's pulse. The input timestamps stay
-continuous, and a delayed audio or main thread cannot move a pulse to the other side of a change.
+50 ms. In `hybrid-edge`, the change coincides with that block's pulse. `mute-edge` mutes the
+instance 150 ms after a pulse without waiting; only a fixed buffer of 256 ms is sure to hold that
+pulse at the change. The input timestamps stay continuous, and a delayed audio or main thread
+cannot move a pulse to the other side of a change.
 `fade-power` fades between scenes with an equal-power curve, which no transition included with
 OBS uses. Before OBS 32, a transition adds both scene gains for a source that is in both scenes.
 With this curve that sum exceeds 1, so the check divides it out of the routed audio there.
