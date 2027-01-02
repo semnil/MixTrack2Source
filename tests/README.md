@@ -34,6 +34,9 @@ up to 100 ms before the scheduled change. After the change, silent blocks contin
 input timestamps reach the time of the change, so the next pulse follows the change by at least
 50 ms. In `hybrid-edge`, the change coincides with that block's pulse. The input timestamps stay
 continuous, and a delayed audio or main thread cannot move a pulse to the other side of a change.
+`fade-power` fades between scenes with an equal-power curve, which no transition included with
+OBS uses. Before OBS 32, a transition adds both scene gains for a source that is in both scenes.
+With this curve that sum exceeds 1, so the check divides it out of the routed audio there.
 The `late-source` case delays one producer by 20 ms and uses 64 ms of fixed OBS
 buffering so its input timestamps can be checked strictly. Other cases use the
 default dynamic buffering. `--buffer-ms 64`, `--buffer-ms 128`, and `--buffer-ms 256`
