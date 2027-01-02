@@ -85,6 +85,7 @@ typedef struct {
 	atomic_size_t mix_idx;    // audio thread and output setters (read) / UI thread (read-write)
 	atomic_size_t own_mixers; // outputs the latest audio_mixers signal hands to libobs (output setters)
 	atomic_size_t muted_at;   // clock time of the mute in ns, SIZE_MAX while not muted (mute setters)
+	atomic_size_t loaded;     // 1 once OBS has loaded the instance as saved
 	pthread_mutex_t lock;     // guards records, out_mask and routed_in
 	mt2s_record_t *records;
 	uint32_t out_mask; // output mixers used for the last sweep
@@ -630,7 +631,9 @@ static void mt2s_settle(obs_source_t *x)
 // libobs mixes only the sources of the shown scene, so an instance works only while that scene holds it.
 // An instance in a scene is added once to every other scene of the main canvas, and each instance added
 // that way to every scene added afterwards. Removing it from a scene later leaves that scene without it,
-// and scenes a scene collection loads keep their items as saved. UI thread only.
+// and scenes a scene collection loads keep their items as saved. Versions without this needed an instance
+// in each scene; where such scenes have their own instances of one route, each keeps its own, and a scene
+// without one gets one of them. UI thread only.
 
 // settings key set once an instance has been added to every scene
 #define MT2S_EVERY_SCENE_KEY "mt2s_every_scene"
@@ -665,9 +668,58 @@ static bool mt2s_scene_ref_enum(void *param, obs_source_t *scene_source)
 	return true;
 }
 
+static void mt2s_refs_release(struct mt2s_ref *refs)
+{
+	while (refs) {
+		struct mt2s_ref *next = refs->next;
+		obs_source_release(refs->source);
+		bfree(refs);
+		refs = next;
+	}
+}
+
+// whether both instances take the same input track to a common output track, or both to none (monitoring only)
+static bool mt2s_same_route(obs_source_t *a, obs_source_t *b)
+{
+	mt2s_context_t *x = obs_obj_get_data(a);
+	mt2s_context_t *y = obs_obj_get_data(b);
+	if (!x || !y || atomic_load(&x->mix_idx) != atomic_load(&y->mix_idx))
+		return false;
+	uint32_t x_out = (uint32_t)atomic_load(&x->own_mixers) & MT2S_MIX_MASK;
+	uint32_t y_out = (uint32_t)atomic_load(&y->own_mixers) & MT2S_MIX_MASK;
+	return (x_out & y_out) || x_out == y_out;
+}
+
+// whether a scene of the main canvas holds both sources
+static bool mt2s_share_scene(obs_source_t *a, obs_source_t *b)
+{
+	struct mt2s_ref *scenes = NULL;
+	obs_enum_scenes(mt2s_scene_ref_enum, &scenes);
+	bool shared = false;
+	for (struct mt2s_ref *s = scenes; s && !shared; s = s->next) {
+		obs_scene_t *scene = obs_scene_from_source(s->source);
+		shared = scene && mt2s_scene_holds(scene, a) && mt2s_scene_holds(scene, b);
+	}
+	mt2s_refs_release(scenes);
+	return shared;
+}
+
+// Whether the scene has its own instance in place of this one: the same route, and no scene holds both.
+// Adding this one there would output the same audio twice.
+static bool mt2s_scene_has_own(obs_scene_t *scene, obs_source_t *source)
+{
+	struct mt2s_ref *refs = mt2s_instance_refs();
+	bool found = false;
+	for (struct mt2s_ref *i = refs; i && !found; i = i->next)
+		found = i->source != source && mt2s_same_route(i->source, source) &&
+			mt2s_scene_holds(scene, i->source) && !mt2s_share_scene(i->source, source);
+	mt2s_refs_release(refs);
+	return found;
+}
+
 // Adds the source to every scene of the main canvas that does not hold it, when one of them already holds
-// it. Returns whether one did.
-static bool mt2s_add_to_scenes(obs_source_t *source)
+// it. A loaded source stays out of the scenes that have their own instance. Returns whether one held it.
+static bool mt2s_add_to_scenes(obs_source_t *source, bool loaded)
 {
 	struct mt2s_ref *scenes = NULL;
 	obs_enum_scenes(mt2s_scene_ref_enum, &scenes);
@@ -681,7 +733,7 @@ static bool mt2s_add_to_scenes(obs_source_t *source)
 	while (scenes) {
 		struct mt2s_ref *next = scenes->next;
 		obs_scene_t *scene = obs_scene_from_source(scenes->source);
-		if (held && scene && !mt2s_scene_holds(scene, source))
+		if (held && scene && !mt2s_scene_holds(scene, source) && !(loaded && mt2s_scene_has_own(scene, source)))
 			obs_scene_add(scene, source);
 		obs_source_release(scenes->source);
 		bfree(scenes);
@@ -694,7 +746,8 @@ static bool mt2s_add_to_scenes(obs_source_t *source)
 static void mt2s_spread(mt2s_context_t *context)
 {
 	obs_data_t *settings = obs_source_get_settings(context->source);
-	if (settings && !obs_data_get_bool(settings, MT2S_EVERY_SCENE_KEY) && mt2s_add_to_scenes(context->source))
+	if (settings && !obs_data_get_bool(settings, MT2S_EVERY_SCENE_KEY) &&
+	    mt2s_add_to_scenes(context->source, atomic_load(&context->loaded) != 0))
 		obs_data_set_bool(settings, MT2S_EVERY_SCENE_KEY, true);
 	obs_data_release(settings);
 }
@@ -747,7 +800,7 @@ static void mt2s_loaded_scenes_clear(void)
 	}
 }
 
-// adds every instance that was added to every scene to a scene the user added
+// adds every instance that was added to every scene to a scene the user added, one of each scene's own
 static void mt2s_fill_scene(obs_source_t *scene_source)
 {
 	if (mt2s_loaded_scene_take(scene_source))
@@ -761,7 +814,8 @@ static void mt2s_fill_scene(obs_source_t *scene_source)
 	while (refs) {
 		struct mt2s_ref *next = refs->next;
 		obs_data_t *settings = obs_source_get_settings(refs->source);
-		if (obs_data_get_bool(settings, MT2S_EVERY_SCENE_KEY) && !mt2s_scene_holds(scene, refs->source))
+		if (obs_data_get_bool(settings, MT2S_EVERY_SCENE_KEY) && !mt2s_scene_holds(scene, refs->source) &&
+		    !mt2s_scene_has_own(scene, refs->source))
 			obs_scene_add(scene, refs->source);
 		obs_data_release(settings);
 		obs_source_release(refs->source);
@@ -1242,6 +1296,15 @@ static void mt2s_load_records(mt2s_context_t *context, obs_data_t *settings)
 	obs_data_array_release(arr);
 }
 
+// the instance comes from a scene collection or undo; its routing is as saved
+static void mt2s_load(void *data, obs_data_t *settings)
+{
+	UNUSED_PARAMETER(settings);
+	mt2s_context_t *context = data;
+	if (context)
+		atomic_store(&context->loaded, 1);
+}
+
 static void mt2s_save(void *data, obs_data_t *settings)
 {
 	mt2s_context_t *context = (mt2s_context_t *)data;
@@ -1297,6 +1360,7 @@ void *mt2s_create(obs_data_t *settings, obs_source_t *source)
 		atomic_init(&context->mix_idx, SIZE_MAX);
 		atomic_init(&context->own_mixers, obs_source_get_audio_mixers(source) & MT2S_MIX_MASK);
 		atomic_init(&context->muted_at, SIZE_MAX);
+		atomic_init(&context->loaded, 0);
 		pthread_mutex_init(&context->lock, NULL);
 
 		// restore the output bits cleared in a previous session
@@ -1454,6 +1518,7 @@ bool obs_module_load(void)
 				       .destroy = mt2s_destroy,
 				       .get_defaults = get_defaults,
 				       .get_properties = get_properties,
+				       .load = mt2s_load,
 				       .save = mt2s_save,
 				       .update = mt2s_update};
 	obs_register_source(&info);
