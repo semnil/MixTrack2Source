@@ -78,6 +78,9 @@ def main():
                     status = run.returncode
                 except subprocess.TimeoutExpired:
                     status = "timeout"
+            # OBS logs every deprecated call, so one made on the audio thread repeats for each block.
+            if status == 0 and " is deprecated" in log.read_text(errors="replace"):
+                status = "deprecated OBS call"
             print(case, status, flush=True)
             executions.append({"case": case, "status": status})
             (results / "executions.json").write_text(json.dumps(executions, indent=2) + "\n")

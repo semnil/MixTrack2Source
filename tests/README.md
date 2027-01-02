@@ -28,6 +28,7 @@ case changes the input track while OBS holds its source-list lock.
 Monitor-only cases check source capture callbacks and final track output, including
 switches back to monitoring with output, three-instance routes, and branched routes.
 An unavailable monitor device prevents speaker playback; physical monitoring is not tested.
+A run fails if OBS logs a deprecated call.
 Cases that change routing, visibility, muting, monitoring, the transition, or the registry
 lock between pulses feed silent input blocks until every captured track has mixed the audio
 up to 100 ms before the scheduled change. After the change, silent blocks continue until the

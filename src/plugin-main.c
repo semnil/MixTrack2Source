@@ -1072,6 +1072,13 @@ static void mt2s_connect_frontend(void)
 	obs_log(LOG_INFO, "frontend events %s", mt2s_frontend_remove ? "connected" : "not available");
 }
 
+static bool mt2s_monitor_only(obs_source_t *source)
+{
+	// OBS 33 has no monitor-only type and logs a warning each time the type is read.
+	return obs_get_version() < MAKE_SEMANTIC_VERSION(33, 0, 0) &&
+	       obs_source_get_monitoring_type(source) == OBS_MONITORING_TYPE_MONITOR_ONLY;
+}
+
 static bool mt2s_audio_cycle(mt2s_context_t *context, size_t track)
 {
 	uint32_t reach[MAX_AUDIO_MIXES] = {0};
@@ -1081,7 +1088,7 @@ static bool mt2s_audio_cycle(mt2s_context_t *context, size_t track)
 	for (struct mt2s_instance *instance = mt2s_instances; instance; instance = instance->next) {
 		mt2s_context_t *peer = instance->context;
 		if (!obs_source_active(peer->source) || obs_source_removed(peer->source) ||
-		    obs_source_get_monitoring_type(peer->source) == OBS_MONITORING_TYPE_MONITOR_ONLY)
+		    mt2s_monitor_only(peer->source))
 			continue;
 		size_t input = atomic_load(&peer->mix_idx);
 		if (input < MAX_AUDIO_MIXES)
@@ -1093,9 +1100,7 @@ static bool mt2s_audio_cycle(mt2s_context_t *context, size_t track)
 			if (reach[from] & ((uint32_t)1 << via))
 				reach[from] |= reach[via];
 	// Monitor-only audio reaches capture callbacks, but OBS does not send it to any mix track.
-	uint32_t outputs = obs_source_get_monitoring_type(context->source) == OBS_MONITORING_TYPE_MONITOR_ONLY
-				   ? 0
-				   : (uint32_t)atomic_load(&context->own_mixers);
+	uint32_t outputs = mt2s_monitor_only(context->source) ? 0 : (uint32_t)atomic_load(&context->own_mixers);
 	for (size_t out = 0; out < MAX_AUDIO_MIXES; out++)
 		if ((outputs & ((uint32_t)1 << out)) && (reach[out] & ((uint32_t)1 << track)))
 			return true;
