@@ -31,8 +31,10 @@ switches back to monitoring with output, three-instance routes, and branched rou
 OBS 33 has no monitor-only type, so there these cases mute the monitored source instead.
 An unavailable monitor device prevents speaker playback; physical monitoring is not tested.
 `mute-live` mutes one instance of a feedback loop and unmutes it: the other instance passes
-audio only while the loop is broken. `mute-edge` mutes it while OBS still buffers a pulse from
-before the change, and that pulse must not repeat. A run fails if OBS logs a deprecated call.
+audio only while the loop is broken. The audio thread is kept waiting for 120 ms after the mute,
+and while the instance is unmuted for 60 ms, so a mute seen only from the audio callback fails.
+`mute-edge` mutes the instance while OBS still buffers a pulse from before the change, and that
+pulse must not repeat. A second mute call changes nothing. A run fails if OBS logs a deprecated call.
 Cases that change routing, visibility, muting, monitoring, the transition, or the registry
 lock between pulses feed silent input blocks until every captured track has mixed the audio
 up to 100 ms before the scheduled change. After the change, silent blocks continue until the

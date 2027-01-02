@@ -27,7 +27,7 @@ def check(directory, waveform, rate, limit_ms=None):
     expected_b = expected_a if case in ('chain', 'parallel', 'cycle', 'cycle-live', 'cycle-three', 'cycle-branch') else 0
     expected_c = 7 if case == 'cycle-three' else 0
     if case.startswith('monitor-') or case in ('mute-live', 'mute-edge'):
-        expected_a = 12 if case in ('monitor-only', 'monitor-own') else 3 if case == 'mute-edge' else 4
+        expected_a = 12 if case in ('monitor-only', 'monitor-own') else 3 if case in ('mute-live', 'mute-edge') else 4
         expected_b = 0 if case == 'monitor-own' else expected_a
         expected_c = 4 if case == 'monitor-three' else 0
         for name in ('route-a', 'route-b', 'route-c'):

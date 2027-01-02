@@ -70,9 +70,7 @@ def check(directory, case, rate):
         if case != "monitor-live":
             expected[2] = [0.2] * 4
             pairs.append((0, 2) if case == "monitor-branch" else (1, 2))
-    elif case == "mute-live":
-        expected[1] = [0.2] * 4
-    elif case == "mute-edge":
+    elif case in ("mute-live", "mute-edge"):
         expected[1] = [0.2] * 3
     elif case == "cycle-live":
         expected[1:] = [[0.2] * 8] * 2
@@ -149,8 +147,10 @@ def check(directory, case, rate):
         selection = None
         if case in ("cycle", "cycle-three", "cycle-branch") and a == 0:
             selection = list(range(5, 12))
-        elif case in ("monitor-live", "monitor-three", "monitor-branch", "mute-live") and a == 0:
+        elif case in ("monitor-live", "monitor-three", "monitor-branch") and a == 0:
             selection = list(range(5, 9))
+        elif case == "mute-live" and a == 0:
+            selection = [5, 6, 8]
         elif case == "mute-edge" and a == 0:
             selection = list(range(6, 9))
         elif case in ("cycle-live", "registry-busy") and a == 0:

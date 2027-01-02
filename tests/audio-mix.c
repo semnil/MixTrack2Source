@@ -164,6 +164,7 @@ static void arrival_notification(void *param, obs_source_t *source, const struct
 			       (const char *)param, audio->timestamp, frame, now, value);
 	}
 }
+static atomic_bool audio_hold_requested, audio_held;
 static void capture(void *param, size_t track, struct audio_data *audio)
 {
 	(void)param;
@@ -179,6 +180,22 @@ static void capture(void *param, size_t track, struct audio_data *audio)
 	memcpy(recorded[track] + counts[track], audio->data[0], audio->frames * sizeof(float));
 	counts[track] += audio->frames;
 	atomic_store(&mixed[track], audio->timestamp);
+	while (track == 0 && atomic_load(&audio_hold_requested)) {
+		atomic_store(&audio_held, true);
+		os_sleep_ms(1);
+	}
+	if (track == 0)
+		atomic_store(&audio_held, false);
+}
+// Keep the audio thread in its next callback until audio_hold_requested is cleared.
+static void hold_audio_thread(void)
+{
+	uint64_t deadline = os_gettime_ns() + 1000000000;
+	atomic_store(&audio_hold_requested, true);
+	while (!atomic_load(&audio_held)) {
+		assert(os_gettime_ns() < deadline);
+		os_sleep_ms(1);
+	}
 }
 // Report whether every captured track has delivered a block that starts at or after timestamp.
 static bool mixed_from(uint64_t timestamp)
@@ -451,7 +468,8 @@ int main(int argc, char **argv)
 	bool monitor_own = !strcmp(scenario, "monitor-own");
 	bool monitor_switch = monitor && strcmp(scenario, "monitor-only") && !monitor_own;
 	bool mute_edge = !strcmp(scenario, "mute-edge");
-	bool mute_route = mute_edge || !strcmp(scenario, "mute-live");
+	bool mute_live = !strcmp(scenario, "mute-live");
+	bool mute_route = mute_edge || mute_live;
 	uint32_t rate = (uint32_t)atoi(argv[2]);
 	const char *deps = argv[3];
 	uint32_t buffer_ms = (uint32_t)atoi(argv[5]);
@@ -639,7 +657,9 @@ int main(int argc, char **argv)
 	// the audio up to 100 ms before the change block. After the change, silent blocks continue until
 	// the input timestamps reach the change, so the next pulse follows it by at least 50 ms, except in
 	// hybrid-edge, whose change coincides with its block's pulse. mute-edge mutes the route 150 ms after
-	// a pulse without holding, so a 256 ms buffer still holds that pulse. The input timestamps stay
+	// a pulse without holding, so a 256 ms buffer still holds that pulse, and mutes it again 200 ms later.
+	// mute-live keeps the audio thread waiting for 120 ms after the mute, and from an unmute until the mute
+	// 60 ms later. The pulse of that unmute block is stamped between the two. The input timestamps stay
 	// continuous. Only these scenarios make changes.
 	unsigned change_blocks[2] = {220, 320};
 	if (hybrid_edge) {
@@ -657,7 +677,7 @@ int main(int argc, char **argv)
 	assert(!late_source || !first_change);
 	for (unsigned block = 0; block < 450; block++) {
 		bool change = (block == change_blocks[0] && first_change) ||
-			      (block == change_blocks[1] && second_change);
+			      (block == change_blocks[1] && second_change) || (block == 275 && mute_live);
 		uint64_t ts = start + (uint64_t)block * 10000000;
 		os_sleepto_ns_fast(ts);
 		if (change && !(mute_edge && block == change_blocks[0])) {
@@ -682,8 +702,14 @@ int main(int argc, char **argv)
 		}
 		if (change && monitor_switch)
 			monitor_source(monitored, block == change_blocks[0]);
-		if (change && mute_route)
-			obs_source_set_muted(second, block == change_blocks[0]);
+		if (mute_live && (block == 220 || block == 275))
+			hold_audio_thread();
+		if ((change && mute_route) || (block == 281 && mute_live))
+			obs_source_set_muted(second, block == change_blocks[0] || block == 281);
+		if (mute_edge && block == 260)
+			obs_source_set_muted(second, true);
+		if (mute_live && (block == 232 || block == 281))
+			atomic_store(&audio_hold_requested, false);
 		if (change && block == 220) {
 			if (!strcmp(scenario, "registry-busy")) {
 				assert(pthread_mutex_lock(&mt2s_instances_lock) == 0);

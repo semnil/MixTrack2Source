@@ -84,11 +84,11 @@ typedef struct {
 	obs_weak_source_t *weak;  // this instance, as listed in the module-wide instance list
 	atomic_size_t mix_idx;    // audio thread and output setters (read) / UI thread (read-write)
 	atomic_size_t own_mixers; // outputs the latest audio_mixers signal hands to libobs (output setters)
+	atomic_size_t muted_at;   // clock time of the mute in ns, SIZE_MAX while not muted (mute setters)
 	pthread_mutex_t lock;     // guards records, out_mask and routed_in
 	mt2s_record_t *records;
 	uint32_t out_mask; // output mixers used for the last sweep
 	size_t routed_in;  // input track the records were made for
-	uint64_t muted_at; // clock time the source was first seen muted, 0 while it is not (audio thread)
 } mt2s_context_t;
 
 static void mt2s_on_source_mixers(void *param, calldata_t *cd);
@@ -844,6 +844,16 @@ static void mt2s_defer(enum mt2s_job_kind kind, obs_source_t *self, obs_source_t
 
 // --- signal callbacks ---
 
+// the instance was muted or unmuted; OBS sends this signal from every change of the mute
+static void mt2s_on_mute(void *param, calldata_t *cd)
+{
+	mt2s_context_t *context = param;
+	if (!calldata_bool(cd, "muted"))
+		atomic_store(&context->muted_at, SIZE_MAX);
+	else if (atomic_load(&context->muted_at) == SIZE_MAX)
+		atomic_store(&context->muted_at, (size_t)os_gettime_ns());
+}
+
 // the instance's own output changed (Advanced Audio Properties, or the loopback guard);
 // keeps the input track out of the outputs whoever sets them (libobs stores the value the signal returns);
 // the plugin's own write takes its track out of the outputs the latest signal handed to libobs
@@ -1074,15 +1084,11 @@ static void mt2s_connect_frontend(void)
 	obs_log(LOG_INFO, "frontend events %s", mt2s_frontend_remove ? "connected" : "not available");
 }
 
-// Whether OBS keeps the source's audio from this time on out of every mix track. Audio thread only.
+// Whether OBS keeps the source's audio from this time on out of every mix track.
 static bool mt2s_off_tracks(mt2s_context_t *context, uint64_t timestamp)
 {
 	// OBS mutes the audio stamped after the change. Audio it still buffers from before goes to the tracks.
-	if (!obs_source_muted(context->source))
-		context->muted_at = 0;
-	else if (!context->muted_at)
-		context->muted_at = os_gettime_ns();
-	if (context->muted_at && timestamp >= context->muted_at)
+	if (timestamp >= atomic_load(&context->muted_at))
 		return true;
 
 	// OBS 33 has no monitor-only type and logs a warning each time the type is read.
@@ -1278,15 +1284,18 @@ void *mt2s_create(obs_data_t *settings, obs_source_t *source)
 		context->weak = obs_source_get_weak_source(source);
 		atomic_init(&context->mix_idx, SIZE_MAX);
 		atomic_init(&context->own_mixers, obs_source_get_audio_mixers(source) & MT2S_MIX_MASK);
+		atomic_init(&context->muted_at, SIZE_MAX);
 		pthread_mutex_init(&context->lock, NULL);
 
 		// restore the output bits cleared in a previous session
 		mt2s_load_records(context, settings);
 
-		// watch the instance output and the source lifecycle
+		// watch the instance output and mute, and the source lifecycle
 		signal_handler_t *psh = obs_source_get_signal_handler(source);
-		if (psh)
+		if (psh) {
 			signal_handler_connect(psh, "audio_mixers", mt2s_on_mixers, context);
+			signal_handler_connect(psh, "mute", mt2s_on_mute, context);
+		}
 		signal_handler_t *gsh = obs_get_signal_handler();
 		if (gsh) {
 			signal_handler_connect(gsh, "source_create", mt2s_on_source_appeared, context);
@@ -1323,8 +1332,10 @@ void mt2s_destroy(void *data)
 
 	// stop receiving signals; disconnect waits for any in-flight callback to finish
 	signal_handler_t *psh = obs_source_get_signal_handler(context->source);
-	if (psh)
+	if (psh) {
 		signal_handler_disconnect(psh, "audio_mixers", mt2s_on_mixers, context);
+		signal_handler_disconnect(psh, "mute", mt2s_on_mute, context);
+	}
 	signal_handler_t *gsh = obs_get_signal_handler();
 	if (gsh) {
 		signal_handler_disconnect(gsh, "source_create", mt2s_on_source_appeared, context);
