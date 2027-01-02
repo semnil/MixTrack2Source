@@ -14,7 +14,8 @@ python3 tests/run-audio-mix.py --deps work/audio-deps --results work/audio-resul
 ```
 
 準備処理は OBS 32.1.0、その版に対応するソースのヘッダー、SIMDe 0.8.2 を取得する。
-結果の保存先は実行ごとに新しいディレクトリにする。入力ファイルのハッシュ、終了状態、
+ディレクトリの後に `33.1.0` を付けると、代わりにその版の OBS を取得する。取得先は版ごとに、
+結果の保存先は実行ごとに、別のディレクトリにする。入力ファイルのハッシュ、終了状態、
 音声サンプル、時刻、通知の到着時刻、JSON の判定結果を保存する。
 
 パルスの個数・振幅・元入力の時刻に加え、別々に計算した PCM (音声サンプル列) の位置を照合する。
@@ -61,4 +62,4 @@ python3 tests/check-notification.py work/audio-results --limit-ms 16
 
 開発者は音声の接続処理を変えるときに、このテストを実行する。GitHub Actions の
 `Audio regression` ワークフローは、`src`、`tests`、ワークフロー自身が変わる PR と
-デフォルトブランチへの push で、macOS 上のテストを実行する。
+デフォルトブランチへの push で、macOS 上のテストを OBS 32.1.0 と 33.1.0 で実行する。

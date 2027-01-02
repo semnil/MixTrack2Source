@@ -15,7 +15,8 @@ python3 tests/run-audio-mix.py --deps work/audio-deps --results work/audio-resul
 ```
 
 Dependency preparation downloads OBS 32.1.0, its matching source headers, and SIMDe 0.8.2.
-Use a new directory for each result set. The runner records input hashes, process
+Add `33.1.0` after the directory to download that OBS version instead. Use a separate directory
+for each version and a new directory for each result set. The runner records input hashes, process
 statuses, audio samples, timestamps, notification arrivals, and JSON assessments.
 
 The checks compare pulse counts, amplitudes, source timestamps, and independently
@@ -65,5 +66,5 @@ with the same harness. `--cases` selects named scenarios, and `--rate` selects
 44.1, 48, or 96 kHz (48 kHz by default).
 
 Maintainers run the harness when changing audio routing. The `Audio regression`
-GitHub Actions workflow runs it on macOS for pull requests and default-branch
-pushes affecting `src`, `tests`, or the workflow itself.
+GitHub Actions workflow runs it on macOS with OBS 32.1.0 and 33.1.0 for pull requests
+and default-branch pushes affecting `src`, `tests`, or the workflow itself.

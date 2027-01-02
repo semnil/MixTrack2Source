@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Build and run the real-libobs audio regression harness on macOS.
 
-DEPS contains the extracted OBS 32.1.0 Frameworks directory, its matching
-obs-studio-32.1.0-sources, simde-0.8.2, and a generated obsconfig.h.
+DEPS contains the extracted OBS Frameworks directory, its matching
+obs-studio-sources, simde-0.8.2, and a generated obsconfig.h.
 Example: python3 tests/run-audio-mix.py --deps /path/to/deps --results /tmp/results
 Use --source /path/to/plugin-main.c to test a baseline or an isolated mutation.
 This writes no OBS user profile and opens no microphone or speaker.
@@ -48,7 +48,7 @@ def main():
             "/usr/bin/clang", "-std=c11", "-g", "-Wno-deprecated-declarations", "-Werror=format",
             f'-DMT2S_TEST_SOURCE="{args.source.resolve()}"',
             "-I", str(ROOT / "src"), "-I", str(deps),
-            "-I", str(deps / "obs-studio-32.1.0-sources/libobs"),
+            "-I", str(deps / "obs-studio-sources/libobs"),
             "-I", str(deps / "simde-0.8.2"),
             "-F", str(deps / "Frameworks"), "-framework", "libobs",
             "-Wl,-rpath," + str(deps / "Frameworks"),
