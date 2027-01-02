@@ -69,11 +69,12 @@ def main():
         for case in args.cases:
             log = results / f"{case}-{args.rate}.log"
             with log.open("w") as output:
+                # Python 3.15 on macOS can report a timeout after half of the limit, so cases take less than half.
                 try:
                     run = subprocess.run(
                         [str(executable), case, str(args.rate), str(deps), str(results), str(args.buffer_ms)],
                         cwd=scratch, env=env, stdout=output, stderr=subprocess.STDOUT,
-                        timeout=60 if case == "controls" else 15,
+                        timeout=60,
                     )
                     status = run.returncode
                 except subprocess.TimeoutExpired:
