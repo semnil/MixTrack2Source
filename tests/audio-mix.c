@@ -406,6 +406,80 @@ static void opaque_capture(void *data, obs_source_t *source, const struct audio_
 				mix->captured_pulses++;
 		}
 }
+// An instance as a scene collection of a version that kept it in its own scene loads it.
+static obs_source_t *load_saved(const char *name, obs_scene_t *scene, uint32_t mixers)
+{
+	obs_data_t *saved = obs_data_create();
+	obs_data_set_string(saved, "id", PLUGIN_NAME);
+	obs_data_set_string(saved, "name", name);
+	obs_data_set_int(saved, "mixers", mixers);
+	obs_source_t *source = obs_load_source(saved);
+	obs_data_release(saved);
+	assert(source && obs_scene_add(scene, source));
+	return source;
+}
+// Loads one instance in each of the first two scenes, or both in the first, and checks how many of them each
+// scene then holds. The last count is for a scene added afterwards.
+static void check_saved(const char *label, obs_scene_t *scenes[3], uint32_t first, uint32_t second, bool together,
+			const int expected[4])
+{
+	obs_source_t *own[2] = {load_saved("saved-a", scenes[0], first),
+				load_saved("saved-b", scenes[together ? 0 : 1], second)};
+	for (int i = 0; i < 2; i++)
+		obs_source_load(own[i]);
+	settle();
+	obs_scene_t *added = obs_scene_create("scene-added");
+	settle();
+	obs_scene_t *all[4] = {scenes[0], scenes[1], scenes[2], added};
+	for (int i = 0; i < 4; i++) {
+		int held = 0;
+		for (int j = 0; j < 2; j++) {
+			obs_sceneitem_t *item = obs_scene_find_source(all[i], obs_source_get_name(own[j]));
+			held += item != NULL;
+			if (i == j && !together)
+				assert(item);
+			obs_sceneitem_remove(item);
+		}
+		printf("SAVED %s scene=%d instances=%d\n", label, i, held);
+		assert(held == expected[i]);
+	}
+	obs_scene_enum_items(added, remove_item, NULL);
+	obs_source_remove(obs_scene_get_source(added));
+	obs_scene_release(added);
+	for (int i = 0; i < 2; i++)
+		obs_source_release(own[i]);
+	settle();
+}
+static void check_own_scenes(obs_scene_t *scene, obs_scene_t *other)
+{
+	obs_scene_t *empty = obs_scene_create("scene-empty");
+	settle();
+	obs_scene_t *scenes[3] = {scene, other, empty};
+	check_saved("own", scenes, 8, 8, false, (const int[4]){1, 1, 1, 1});
+	check_saved("own-overlap", scenes, 8, 24, false, (const int[4]){1, 1, 1, 1});
+	check_saved("own-monitor", scenes, 0, 0, false, (const int[4]){1, 1, 1, 1});
+	check_saved("other-output", scenes, 8, 16, false, (const int[4]){2, 2, 2, 2});
+	check_saved("together", scenes, 8, 8, true, (const int[4]){2, 2, 2, 2});
+	// A new instance has no outputs yet, so one without outputs in another scene does not keep it out.
+	obs_source_t *saved = load_saved("saved-a", other, 0);
+	obs_source_load(saved);
+	settle();
+	obs_sceneitem_remove(obs_scene_find_source(scene, "saved-a"));
+	obs_source_t *created = route("created", 0, 0);
+	obs_scene_add(scene, created);
+	settle();
+	assert(!obs_scene_find_source(scene, "saved-a") && obs_scene_find_source(other, "created"));
+	for (int i = 0; i < 3; i++) {
+		obs_sceneitem_remove(obs_scene_find_source(scenes[i], "created"));
+		obs_sceneitem_remove(obs_scene_find_source(scenes[i], "saved-a"));
+	}
+	obs_source_release(created);
+	obs_source_release(saved);
+	obs_scene_enum_items(empty, remove_item, NULL);
+	obs_source_remove(obs_scene_get_source(empty));
+	obs_scene_release(empty);
+	settle();
+}
 static void check_controls(obs_source_t *input, obs_source_t *router, obs_scene_t *scene, obs_scene_t *other)
 {
 	assert(obs_scene_find_source(scene, "route-a") && obs_scene_find_source(other, "route-a"));
@@ -454,6 +528,38 @@ static void check_controls(obs_source_t *input, obs_source_t *router, obs_scene_
 	settle();
 	obs_source_set_audio_mixers(input, 1);
 	settle();
+	// A removed instance stays alive in a scene that is not shown.
+	obs_source_t *removed[2];
+	obs_source_set_audio_mixers(input, 9);
+	for (int i = 0; i < 2; i++) {
+		removed[i] = route(i ? "removed-b" : "removed-a", 0, 8);
+		obs_scene_add(other, removed[i]);
+	}
+	settle();
+	assert(obs_source_get_audio_mixers(input) == 1);
+	obs_source_remove(removed[0]);
+	settle();
+	assert(obs_source_get_audio_mixers(input) == 1);
+	obs_source_remove(removed[1]);
+	settle();
+	assert(obs_source_get_audio_mixers(input) == 9);
+	obs_source_set_audio_mixers(input, 1);
+	settle();
+	obs_source_set_audio_mixers(input, 9);
+	obs_source_t *later = obs_source_create("regression-input", "input-later", NULL, NULL);
+	obs_source_set_audio_mixers(later, 9);
+	settle();
+	assert(obs_source_get_audio_mixers(input) == 9 && obs_source_get_audio_mixers(later) == 9);
+	obs_source_release(later);
+	obs_source_set_audio_mixers(input, 1);
+	for (int i = 0; i < 2; i++) {
+		assert(obs_scene_find_source(other, obs_source_get_name(removed[i])));
+		obs_sceneitem_remove(obs_scene_find_source(scene, obs_source_get_name(removed[i])));
+		obs_sceneitem_remove(obs_scene_find_source(other, obs_source_get_name(removed[i])));
+		obs_source_release(removed[i]);
+	}
+	settle();
+	check_own_scenes(scene, other);
 	puts("CONTROL PASS spread, removal, restoration, user override, serialized claim, 384 output masks");
 }
 int main(int argc, char **argv)
