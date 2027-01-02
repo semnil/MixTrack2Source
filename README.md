@@ -37,7 +37,7 @@ flowchart TB
   - Removing it from a scene leaves that scene without it; while such a scene is shown, the audio source does not work
   - Scenes loaded from a scene collection keep their sources as saved
   - An audio source saved by a version without this is added to every scene the first time it is loaded
-    - If scenes have separate audio sources with the same input track and the same output track, each scene keeps its own, and a scene without one gets only one of them, so the audio is not output twice
+    - If audio sources with the same input track are never in the same scene, and have an output track in common or no output tracks at all, each scene keeps its own, and a scene without one gets only one of them, so the audio is not output twice
 - Removes the audio source's output tracks from the other audio sources that send audio to its input track, so their audio is not output twice (other Mix Track sources are left alone)
   - The removed tracks are turned back on when the audio source is removed or its input or output tracks change, unless another Mix Track source still needs them removed
   - A track the user turns back on is left as it is from then on
