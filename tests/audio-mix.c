@@ -454,6 +454,37 @@ static void check_controls(obs_source_t *input, obs_source_t *router, obs_scene_
 	settle();
 	obs_source_set_audio_mixers(input, 1);
 	settle();
+	// A removed instance stays alive in a scene that is not shown.
+	obs_source_t *removed[2];
+	obs_source_set_audio_mixers(input, 9);
+	for (int i = 0; i < 2; i++) {
+		removed[i] = route(i ? "removed-b" : "removed-a", 0, 8);
+		obs_scene_add(other, removed[i]);
+	}
+	settle();
+	assert(obs_source_get_audio_mixers(input) == 1);
+	obs_source_remove(removed[0]);
+	settle();
+	assert(obs_source_get_audio_mixers(input) == 1);
+	obs_source_remove(removed[1]);
+	settle();
+	assert(obs_source_get_audio_mixers(input) == 9);
+	obs_source_set_audio_mixers(input, 1);
+	settle();
+	obs_source_set_audio_mixers(input, 9);
+	obs_source_t *later = obs_source_create("regression-input", "input-later", NULL, NULL);
+	obs_source_set_audio_mixers(later, 9);
+	settle();
+	assert(obs_source_get_audio_mixers(input) == 9 && obs_source_get_audio_mixers(later) == 9);
+	obs_source_release(later);
+	obs_source_set_audio_mixers(input, 1);
+	for (int i = 0; i < 2; i++) {
+		assert(obs_scene_find_source(other, obs_source_get_name(removed[i])));
+		obs_sceneitem_remove(obs_scene_find_source(scene, obs_source_get_name(removed[i])));
+		obs_sceneitem_remove(obs_scene_find_source(other, obs_source_get_name(removed[i])));
+		obs_source_release(removed[i]);
+	}
+	settle();
 	puts("CONTROL PASS spread, removal, restoration, user override, serialized claim, 384 output masks");
 }
 int main(int argc, char **argv)

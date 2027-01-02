@@ -464,8 +464,11 @@ static void mt2s_sweep_all(mt2s_context_t *context, uint32_t out_mask, size_t in
 	obs_enum_sources(mt2s_sweep_enum, &a);
 }
 
+// the output tracks the instance keeps other sources out of; none once its source is removed
 static uint32_t mt2s_output_mask(mt2s_context_t *context, size_t in_bit)
 {
+	if (obs_source_removed(context->source))
+		return 0;
 	return (uint32_t)atomic_load(&context->own_mixers) & MT2S_MIX_MASK & ~((uint32_t)1 << in_bit);
 }
 
@@ -876,6 +879,15 @@ static void mt2s_on_mixers(void *param, calldata_t *cd)
 	if (((mixers ^ oldval) & MT2S_MIX_MASK & ~in_mask) == 0)
 		return;
 
+	mt2s_defer(MT2S_JOB_RECONCILE, context->source, NULL, false);
+}
+
+// the instance was removed: scenes that are not shown keep it, and OBS saves the other sources without it,
+// so it gives its cleared bits back now instead of when it is destroyed
+static void mt2s_on_remove(void *param, calldata_t *cd)
+{
+	UNUSED_PARAMETER(cd);
+	mt2s_context_t *context = param;
 	mt2s_defer(MT2S_JOB_RECONCILE, context->source, NULL, false);
 }
 
@@ -1290,11 +1302,12 @@ void *mt2s_create(obs_data_t *settings, obs_source_t *source)
 		// restore the output bits cleared in a previous session
 		mt2s_load_records(context, settings);
 
-		// watch the instance output and mute, and the source lifecycle
+		// watch the instance output, mute and removal, and the source lifecycle
 		signal_handler_t *psh = obs_source_get_signal_handler(source);
 		if (psh) {
 			signal_handler_connect(psh, "audio_mixers", mt2s_on_mixers, context);
 			signal_handler_connect(psh, "mute", mt2s_on_mute, context);
+			signal_handler_connect(psh, "remove", mt2s_on_remove, context);
 		}
 		signal_handler_t *gsh = obs_get_signal_handler();
 		if (gsh) {
@@ -1335,6 +1348,7 @@ void mt2s_destroy(void *data)
 	if (psh) {
 		signal_handler_disconnect(psh, "audio_mixers", mt2s_on_mixers, context);
 		signal_handler_disconnect(psh, "mute", mt2s_on_mute, context);
+		signal_handler_disconnect(psh, "remove", mt2s_on_remove, context);
 	}
 	signal_handler_t *gsh = obs_get_signal_handler();
 	if (gsh) {
