@@ -1,6 +1,7 @@
 #include <obs-module.h>
 #include <util/platform.h>
 #include <assert.h>
+#include <dlfcn.h>
 #include <math.h>
 #include <stdio.h>
 #include <inttypes.h>
@@ -163,6 +164,7 @@ static void arrival_notification(void *param, obs_source_t *source, const struct
 			       (const char *)param, audio->timestamp, frame, now, value);
 	}
 }
+static atomic_bool audio_hold_requested, audio_held;
 static void capture(void *param, size_t track, struct audio_data *audio)
 {
 	(void)param;
@@ -178,6 +180,22 @@ static void capture(void *param, size_t track, struct audio_data *audio)
 	memcpy(recorded[track] + counts[track], audio->data[0], audio->frames * sizeof(float));
 	counts[track] += audio->frames;
 	atomic_store(&mixed[track], audio->timestamp);
+	while (track == 0 && atomic_load(&audio_hold_requested)) {
+		atomic_store(&audio_held, true);
+		os_sleep_ms(1);
+	}
+	if (track == 0)
+		atomic_store(&audio_held, false);
+}
+// Keep the audio thread in its next callback until audio_hold_requested is cleared.
+static void hold_audio_thread(void)
+{
+	uint64_t deadline = os_gettime_ns() + 1000000000;
+	atomic_store(&audio_hold_requested, true);
+	while (!atomic_load(&audio_held)) {
+		assert(os_gettime_ns() < deadline);
+		os_sleep_ms(1);
+	}
 }
 // Report whether every captured track has delivered a block that starts at or after timestamp.
 static bool mixed_from(uint64_t timestamp)
@@ -263,6 +281,24 @@ static void *feed_late_source(void *data)
 		feed(feeder->source, feeder->rate, ts, pulse);
 	}
 	return NULL;
+}
+// Monitor a source and choose whether its audio also reaches the tracks. OBS 33 replaced the monitor-only
+// type with an on/off setting; there, a muted source is still heard on the monitor.
+static void monitor_source(obs_source_t *source, bool only)
+{
+	if (obs_get_version() < MAKE_SEMANTIC_VERSION(33, 0, 0)) {
+		enum obs_monitoring_type type = only ? OBS_MONITORING_TYPE_MONITOR_ONLY
+						     : OBS_MONITORING_TYPE_MONITOR_AND_OUTPUT;
+		obs_source_set_monitoring_type(source, type);
+		assert(obs_source_get_monitoring_type(source) == type);
+		return;
+	}
+	void (*enable)(obs_source_t *, bool) = NULL;
+	void *symbol = dlsym(RTLD_DEFAULT, "obs_source_set_monitoring_enabled");
+	assert(symbol);
+	memcpy(&enable, &symbol, sizeof(enable));
+	enable(source, true);
+	obs_source_set_muted(source, only);
 }
 static bool remove_item(obs_scene_t *scene, obs_sceneitem_t *item, void *data)
 {
@@ -431,6 +467,9 @@ int main(int argc, char **argv)
 	bool monitor = !strncmp(scenario, "monitor-", 8);
 	bool monitor_own = !strcmp(scenario, "monitor-own");
 	bool monitor_switch = monitor && strcmp(scenario, "monitor-only") && !monitor_own;
+	bool mute_edge = !strcmp(scenario, "mute-edge");
+	bool mute_live = !strcmp(scenario, "mute-live");
+	bool mute_route = mute_edge || mute_live;
 	uint32_t rate = (uint32_t)atoi(argv[2]);
 	const char *deps = argv[3];
 	uint32_t buffer_ms = (uint32_t)atoi(argv[5]);
@@ -516,15 +555,16 @@ int main(int argc, char **argv)
 	bool cycle_branch = !strcmp(scenario, "cycle-branch") || !strcmp(scenario, "monitor-branch");
 	obs_source_t *first = route("route-a", 0, cycle_branch ? 6 : 2), *second = NULL, *third = NULL;
 	if (!strcmp(scenario, "chain") || !strcmp(scenario, "cycle") || !strcmp(scenario, "cycle-live") ||
-	    cycle_three || cycle_branch || monitor)
+	    cycle_three || cycle_branch || monitor || mute_route)
 		second = route("route-b", 1,
-			       (!strcmp(scenario, "cycle") || cycle_branch || (monitor && !cycle_three)) ? 1 : 4);
+			       (!strcmp(scenario, "cycle") || cycle_branch || (monitor && !cycle_three) || mute_route)
+				       ? 1
+				       : 4);
 	if (cycle_three)
 		third = route("route-c", 2, 1);
 	obs_source_t *monitored = monitor_own ? first : cycle_three ? third : second;
 	if (monitor)
-		obs_source_set_monitoring_type(monitored, monitor_switch ? OBS_MONITORING_TYPE_MONITOR_AND_OUTPUT
-									 : OBS_MONITORING_TYPE_MONITOR_ONLY);
+		monitor_source(monitored, !monitor_switch);
 	if (!strcmp(scenario, "parallel"))
 		second = route("route-b", 0, 4);
 	if (!strcmp(scenario, "input-switch"))
@@ -616,10 +656,19 @@ int main(int argc, char **argv)
 	// Before a change, silent input blocks hold the scenario until every captured track has mixed
 	// the audio up to 100 ms before the change block. After the change, silent blocks continue until
 	// the input timestamps reach the change, so the next pulse follows it by at least 50 ms, except in
-	// hybrid-edge, whose change coincides with its block's pulse. The input timestamps stay
+	// hybrid-edge, whose change coincides with its block's pulse. mute-edge mutes the route 150 ms after
+	// a pulse without holding, so a 256 ms buffer still holds that pulse, and mutes it again 200 ms later.
+	// mute-live keeps the audio thread waiting for 120 ms after the mute, and from an unmute until the mute
+	// 60 ms later. The pulse of that unmute block is stamped between the two. The input timestamps stay
 	// continuous. Only these scenarios make changes.
-	unsigned change_blocks[2] = {hybrid_edge ? 225u : 220u, hybrid_edge ? 325u : 320u};
-	bool second_change = hybrid_switch || monitor_switch || !strcmp(scenario, "registry-busy") ||
+	unsigned change_blocks[2] = {220, 320};
+	if (hybrid_edge) {
+		change_blocks[0] = 225;
+		change_blocks[1] = 325;
+	} else if (mute_edge) {
+		change_blocks[0] = 240;
+	}
+	bool second_change = hybrid_switch || monitor_switch || mute_route || !strcmp(scenario, "registry-busy") ||
 			     !strcmp(scenario, "cycle-live") || !strcmp(scenario, "hide") || !strcmp(scenario, "mute");
 	bool first_change = second_change || !strcmp(scenario, "fade") || power_fade || !strcmp(scenario, "switch") ||
 			    !strcmp(scenario, "input-switch") || !strcmp(scenario, "cycle") || cycle_three ||
@@ -628,10 +677,10 @@ int main(int argc, char **argv)
 	assert(!late_source || !first_change);
 	for (unsigned block = 0; block < 450; block++) {
 		bool change = (block == change_blocks[0] && first_change) ||
-			      (block == change_blocks[1] && second_change);
+			      (block == change_blocks[1] && second_change) || (block == 275 && mute_live);
 		uint64_t ts = start + (uint64_t)block * 10000000;
 		os_sleepto_ns_fast(ts);
-		if (change) {
+		if (change && !(mute_edge && block == change_blocks[0])) {
 			uint64_t before = ts - 100000000, deadline = os_gettime_ns() + 1000000000;
 			while (!mixed_from(before)) {
 				assert(os_gettime_ns() < deadline);
@@ -651,14 +700,16 @@ int main(int argc, char **argv)
 			obs_sceneitem_set_visible(opaque_item, custom);
 			printf("PATH_SWITCH native=%d block=%u wall_ns=%" PRIu64 "\n", custom, block, os_gettime_ns());
 		}
-		if (change && monitor_switch) {
-			obs_source_set_monitoring_type(monitored, block == 220
-									  ? OBS_MONITORING_TYPE_MONITOR_ONLY
-									  : OBS_MONITORING_TYPE_MONITOR_AND_OUTPUT);
-			assert(obs_source_get_monitoring_type(monitored) ==
-			       (block == 220 ? OBS_MONITORING_TYPE_MONITOR_ONLY
-					     : OBS_MONITORING_TYPE_MONITOR_AND_OUTPUT));
-		}
+		if (change && monitor_switch)
+			monitor_source(monitored, block == change_blocks[0]);
+		if (mute_live && (block == 220 || block == 275))
+			hold_audio_thread();
+		if ((change && mute_route) || (block == 281 && mute_live))
+			obs_source_set_muted(second, block == change_blocks[0] || block == 281);
+		if (mute_edge && block == 260)
+			obs_source_set_muted(second, true);
+		if (mute_live && (block == 232 || block == 281))
+			atomic_store(&audio_hold_requested, false);
 		if (change && block == 220) {
 			if (!strcmp(scenario, "registry-busy")) {
 				assert(pthread_mutex_lock(&mt2s_instances_lock) == 0);

@@ -30,9 +30,28 @@ def read_track(directory, case, rate, track):
     return pulses, timestamps, positions
 
 
+def libobs_version(log):
+    return tuple(map(int, re.search(r"^RUN .* libobs=(\d+)\.(\d+)", log, re.M).groups()))
+
+
+def undo_scene_gains(native, routed):
+    """Divide the fade-power gains of both scenes out of a route that is in both scenes.
+
+    Before OBS 32, a transition mixes such a source once per scene, so its gain is the sum of
+    both scene gains. The first faded native pulse gives the start of the one-second fade.
+    """
+    timestamp, value = native[5]
+    start = timestamp - (math.asin(value / math.hypot(0.2, 0.3)) - math.atan2(0.2, 0.3)) / (math.pi / 2) * 1e9
+    angles = [min(max((time - start) / 1e9, 0), 1) * math.pi / 2 for time, _ in routed]
+    return [(time, value / (math.cos(angle) + math.sin(angle))) for (time, value), angle in zip(routed, angles)]
+
+
 def check(directory, case, rate):
     recordings = [read_track(directory, case, rate, n) for n in range(3)]
     tracks = [row[0] for row in recordings]
+    source_log = (directory / f"{case}-{rate}.log").read_text()
+    if case == "fade-power" and libobs_version(source_log) < (32, 0) and len(tracks[0]) == 12:
+        tracks[1] = undo_scene_gains(*tracks[:2])
     expected = [[0.2] * 12, [0.2] * 12, []]
     pairs = [(0, 1)]
     if case in ("multi", "jitter", "late-source", "stalled-source"):
@@ -51,6 +70,8 @@ def check(directory, case, rate):
         if case != "monitor-live":
             expected[2] = [0.2] * 4
             pairs.append((0, 2) if case == "monitor-branch" else (1, 2))
+    elif case in ("mute-live", "mute-edge"):
+        expected[1] = [0.2] * 3
     elif case == "cycle-live":
         expected[1:] = [[0.2] * 8] * 2
         pairs.append((1, 2))
@@ -105,9 +126,8 @@ def check(directory, case, rate):
     # Reference the generated source timestamps as well as the other output
     # track: equal queue slips on both tracks must not look like a pass.
     native_input_lag_ms = []
-    source_log = directory / f"{case}-{rate}.log"
     input_times = []
-    for line in source_log.read_text().splitlines():
+    for line in source_log.splitlines():
         if not line.startswith("ARRIVAL source=input-"):
             continue
         fields = dict(re.findall(r"(\w+)=([^ ]+)", line))
@@ -129,6 +149,10 @@ def check(directory, case, rate):
             selection = list(range(5, 12))
         elif case in ("monitor-live", "monitor-three", "monitor-branch") and a == 0:
             selection = list(range(5, 9))
+        elif case == "mute-live" and a == 0:
+            selection = [5, 6, 8]
+        elif case == "mute-edge" and a == 0:
+            selection = list(range(6, 9))
         elif case in ("cycle-live", "registry-busy") and a == 0:
             selection = list(range(5)) + list(range(9, 12))
         if selection is not None and len(left) == 12:
@@ -169,7 +193,7 @@ def check(directory, case, rate):
         "rate": rate,
         "pulses": [len(row) for row in tracks],
         "native_input_lag_ms": native_input_lag_ms,
-        "amplitudes": [[round(v, 7) for _, v in row] for row in tracks],
+        "amplitudes": [[round(v, 7) for _, v in row[0]] for row in recordings],
         "lag_ms": lags,
         "pcm_timestamp_disagreement_ms": measurement_errors,
         "waveform_pass": not waveform_failures,

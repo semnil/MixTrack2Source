@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Build and run the real-libobs audio regression harness on macOS.
 
-DEPS contains the extracted OBS 32.1.0 Frameworks directory, its matching
-obs-studio-32.1.0-sources, simde-0.8.2, and a generated obsconfig.h.
+DEPS contains the extracted OBS Frameworks directory, its matching
+obs-studio-sources, simde-0.8.2, and a generated obsconfig.h.
 Example: python3 tests/run-audio-mix.py --deps /path/to/deps --results /tmp/results
 Use --source /path/to/plugin-main.c to test a baseline or an isolated mutation.
 This writes no OBS user profile and opens no microphone or speaker.
@@ -19,7 +19,7 @@ import tempfile
 
 
 ROOT = Path(__file__).resolve().parents[1]
-CASES = "single multi jitter stalled-source parallel switch chain cycle cycle-live cycle-three cycle-branch monitor-only monitor-own monitor-live monitor-three monitor-branch registry-busy enumeration-update hide mute filter offset input-switch scene-volume global global-first reverse shared-leaf sync-offset fade fade-power opaque opaque-changing late-source controls hybrid-switch hybrid-edge".split()
+CASES = "single multi jitter stalled-source parallel switch chain cycle cycle-live cycle-three cycle-branch monitor-only monitor-own monitor-live monitor-three monitor-branch mute-live mute-edge registry-busy enumeration-update hide mute filter offset input-switch scene-volume global global-first reverse shared-leaf sync-offset fade fade-power opaque opaque-changing late-source controls hybrid-switch hybrid-edge".split()
 
 
 def main():
@@ -48,7 +48,7 @@ def main():
             "/usr/bin/clang", "-std=c11", "-g", "-Wno-deprecated-declarations", "-Werror=format",
             f'-DMT2S_TEST_SOURCE="{args.source.resolve()}"',
             "-I", str(ROOT / "src"), "-I", str(deps),
-            "-I", str(deps / "obs-studio-32.1.0-sources/libobs"),
+            "-I", str(deps / "obs-studio-sources/libobs"),
             "-I", str(deps / "simde-0.8.2"),
             "-F", str(deps / "Frameworks"), "-framework", "libobs",
             "-Wl,-rpath," + str(deps / "Frameworks"),
@@ -69,15 +69,19 @@ def main():
         for case in args.cases:
             log = results / f"{case}-{args.rate}.log"
             with log.open("w") as output:
+                # Python 3.15 on macOS can report a timeout after half of the limit, so cases take less than half.
                 try:
                     run = subprocess.run(
                         [str(executable), case, str(args.rate), str(deps), str(results), str(args.buffer_ms)],
                         cwd=scratch, env=env, stdout=output, stderr=subprocess.STDOUT,
-                        timeout=60 if case == "controls" else 15,
+                        timeout=60,
                     )
                     status = run.returncode
                 except subprocess.TimeoutExpired:
                     status = "timeout"
+            # OBS logs every deprecated call, so one made on the audio thread repeats for each block.
+            if status == 0 and " is deprecated" in log.read_text(errors="replace"):
+                status = "deprecated OBS call"
             print(case, status, flush=True)
             executions.append({"case": case, "status": status})
             (results / "executions.json").write_text(json.dumps(executions, indent=2) + "\n")
